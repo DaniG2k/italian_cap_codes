@@ -1,0 +1,364 @@
+#!/usr/bin/env ruby
+# frozen_string_literal: true
+
+require "csv"
+require "date"
+require "digest"
+require "fileutils"
+require "json"
+require "open3"
+require "open-uri"
+require "optparse"
+require "rexml/document"
+require "tmpdir"
+
+module ItalianCapCodesDataUpdater
+  ISTAT_XLSX_URL = "https://www.istat.it/storage/codici-unita-amministrative/Elenco-comuni-italiani.xlsx"
+  GARDA_PAGE_URL = "https://www.gardainformatica.it/database-comuni-italiani"
+  GARDA_BASE_URL = "https://www.gardainformatica.it"
+  ITADATASETS_CSV_URL = "https://raw.githubusercontent.com/ItaDatasets/comuni/main/data/comuni_enriched.csv"
+
+  REGION_SHORT_NAMES = {
+    "01" => "PIE", "02" => "VDA", "03" => "LOM", "04" => "TAA", "05" => "VEN",
+    "06" => "FVG", "07" => "LIG", "08" => "EMR", "09" => "TOS", "10" => "UMB",
+    "11" => "MAR", "12" => "LAZ", "13" => "ABR", "14" => "MOL", "15" => "CAM",
+    "16" => "PUG", "17" => "BAS", "18" => "CAL", "19" => "SIC", "20" => "SAR"
+  }.freeze
+
+  # Non-Italian enclave postal codes occasionally bundled with adjacent Italian cities
+  EXCLUDED_ENCLAVE_CAPS = {
+    "058091" => %w[00120] # Vatican City (Città del Vaticano), not Comune di Roma
+  }.freeze
+
+  # Verified AGCOM telephone district prefixes for recently merged comuni missing in upstream enrichment
+  FALLBACK_PHONE_PREFIXES = {
+    "M434" => "0141", # Moransengo-Tonengo (AT)
+    "M438" => "0429"  # Santa Caterina d'Este (PD)
+  }.freeze
+
+  ROW_VALIDATORS = [
+    [0, /\A\d{6}\z/, "ISTAT code"],
+    [2, /\A[A-Z]{2}\z/, "province short_name"],
+    [4, /\A[A-Z]{3}\z/, "region short_name"],
+    [6, /\A\d{2,6}\z/, "phone_prefix"],
+    [7, /\A\d{5}\z/, "post_code"],
+    [8, /\A[A-Z]\d{3}\z/, "fiscal_code"]
+  ].freeze
+
+  module_function
+
+  def run(argv)
+    options = parse_options(argv)
+    existing_phones = load_existing_phone_prefixes(options[:output])
+
+    Dir.mktmpdir("italian_cap_codes_update") do |dir|
+      sources, datasets = fetch_and_parse_sources(options, dir)
+      rows = build_rows(datasets: datasets, existing_phones: existing_phones)
+
+      validate_rows!(rows, expected_comuni_count: datasets[:istat_comuni].size)
+      write_outputs(
+        rows: rows, output_path: options[:output], metadata_path: options[:metadata],
+        as_of: options[:as_of], sources: sources
+      )
+
+      puts "Updated #{options[:output]}: #{rows.size} rows across #{datasets[:istat_comuni].size} comuni."
+    end
+  end
+
+  def parse_options(argv)
+    options = {
+      output: File.expand_path("../db/seeds/seed_file.txt", __dir__),
+      metadata: File.expand_path("../db/seeds/METADATA.json", __dir__),
+      as_of: Date.today.iso8601
+    }
+
+    OptionParser.new do |opts|
+      opts.banner = "Usage: bin/update_data [options]"
+      opts.on("--istat PATH", "Local path to ISTAT Elenco-comuni-italiani.xlsx") { |v| options[:istat] = v }
+      opts.on("--cap-zip PATH", "Local path to Garda Informatica gi_db_comuni-*.zip") { |v| options[:cap_zip] = v }
+      opts.on("--phone-csv PATH", "Local path to ItaDatasets comuni_enriched.csv") { |v| options[:phone_csv] = v }
+      opts.on("--output PATH", "Output seed file path") { |v| options[:output] = v }
+      opts.on("--metadata PATH", "Output metadata JSON path") { |v| options[:metadata] = v }
+      opts.on("--as-of DATE", "Snapshot date in YYYY-MM-DD format") { |v| options[:as_of] = v }
+    end.parse!(argv)
+
+    options
+  end
+
+  def fetch_and_parse_sources(options, dir)
+    istat_path, istat_source = resolve_istat(options[:istat], dir)
+    cap_zip_path, cap_source = resolve_garda_zip(options[:cap_zip], dir)
+    phone_csv_path, phone_source = resolve_phone_csv(options[:phone_csv], dir)
+
+    caps_by_istat, caps_by_fiscal = parse_garda_caps(cap_zip_path)
+    phones_by_fiscal, fallback_caps_by_fiscal = parse_itadatasets_csv(phone_csv_path)
+
+    sources = { istat: istat_source, postal_codes: cap_source, phone_prefixes: phone_source }
+    datasets = {
+      istat_comuni: parse_istat_xlsx(istat_path),
+      caps_by_istat: caps_by_istat,
+      caps_by_fiscal: caps_by_fiscal,
+      fallback_caps_by_fiscal: fallback_caps_by_fiscal,
+      phones_by_fiscal: phones_by_fiscal
+    }
+
+    [sources, datasets]
+  end
+
+  def load_existing_phone_prefixes(seed_path)
+    return {} unless File.exist?(seed_path)
+
+    prefixes = {}
+    CSV.foreach(seed_path, col_sep: ";", encoding: "UTF-8") do |row|
+      next if row.nil? || row.size < 9
+
+      fiscal = row[8].to_s.strip
+      phone = row[6].to_s.strip
+      prefixes[fiscal] = phone if fiscal.match?(/\A[A-Z]\d{3}\z/) && phone.match?(/\A\d{2,6}\z/)
+    end
+    prefixes
+  end
+
+  def download_file(url, dest)
+    URI.open(url, "User-Agent" => "italian_cap_codes-updater/1.0") do |io| # rubocop:disable Security/Open
+      File.binwrite(dest, io.read)
+    end
+    dest
+  end
+
+  def resolve_istat(local_path, dir)
+    return [local_path, local_path] if local_path
+
+    [download_file(ISTAT_XLSX_URL, File.join(dir, "istat.xlsx")), ISTAT_XLSX_URL]
+  end
+
+  def resolve_garda_zip(local_path, dir)
+    return [local_path, local_path] if local_path
+
+    html = URI.open(GARDA_PAGE_URL, "User-Agent" => "italian_cap_codes-updater/1.0", &:read) # rubocop:disable Security/Open
+    match = html.match(%r{(/[^"'\s]+gi_db_comuni[^"'\s]+\.zip)})
+    raise "Could not find Garda Informatica ZIP download link on #{GARDA_PAGE_URL}" unless match
+
+    zip_url = "#{GARDA_BASE_URL}#{match[1]}"
+    [download_file(zip_url, File.join(dir, "garda.zip")), zip_url]
+  end
+
+  def resolve_phone_csv(local_path, dir)
+    return [local_path, local_path] if local_path
+
+    [download_file(ITADATASETS_CSV_URL, File.join(dir, "comuni_enriched.csv")), ITADATASETS_CSV_URL]
+  end
+
+  def unzip_entry(archive_path, entry_path)
+    stdout, stderr, status = Open3.capture3("unzip", "-p", archive_path, entry_path)
+    raise "Failed to extract #{entry_path} from #{archive_path}: #{stderr}" unless status.success?
+
+    stdout.force_encoding("UTF-8")
+    stdout.sub(/\A\uFEFF/, "")
+  end
+
+  def parse_istat_xlsx(xlsx_path)
+    shared_strings = extract_shared_strings(xlsx_path)
+    raw_rows = extract_sheet_rows(xlsx_path, shared_strings)
+    header = raw_rows.shift
+    raise "Unexpected ISTAT header layout" unless header && header["E"]&.include?("Codice Comune") && header["U"]&.include?("Catastale")
+
+    raw_rows.filter_map { |row| build_istat_comune(row) }
+  end
+
+  def extract_shared_strings(xlsx_path)
+    ss_xml = unzip_entry(xlsx_path, "xl/sharedStrings.xml")
+    strings = []
+    REXML::Document.new(ss_xml).elements.each("sst/si") do |si|
+      strings << si.get_elements(".//t").map(&:text).join
+    end
+    strings
+  end
+
+  def extract_sheet_rows(xlsx_path, shared_strings)
+    doc = REXML::Document.new(unzip_entry(xlsx_path, "xl/worksheets/sheet1.xml"))
+    rows = []
+    doc.elements.each("worksheet/sheetData/row") do |row_el|
+      rows << parse_sheet_row(row_el, shared_strings)
+    end
+    rows
+  end
+
+  def parse_sheet_row(row_el, shared_strings)
+    vals = {}
+    row_el.elements.each("c") do |cell|
+      col = cell.attributes["r"].delete("0-9")
+      value = cell.elements["v"]&.text
+      vals[col] =
+        if cell.attributes["t"] == "s" && value
+          shared_strings[value.to_i]
+        elsif cell.attributes["t"] == "inlineStr"
+          cell.get_elements(".//t").map(&:text).join
+        else
+          value
+        end
+    end
+    vals
+  end
+
+  def build_istat_comune(row)
+    istat_code = normalize_text(row["E"])
+    return nil if istat_code.empty?
+
+    region_code = normalize_text(row["A"]).rjust(2, "0")
+    region_short_name = REGION_SHORT_NAMES.fetch(region_code) do
+      raise "Unknown ISTAT region code: #{region_code.inspect}"
+    end
+
+    {
+      istat_code: istat_code.rjust(6, "0"),
+      name: normalize_text(row["G"]),
+      province_short_name: normalize_text(row["O"]),
+      province_full_name: normalize_text(row["L"]),
+      region_short_name: region_short_name,
+      region_full_name: normalize_text(row["K"]),
+      fiscal_code: normalize_text(row["U"])
+    }
+  end
+
+  def parse_garda_caps(zip_path)
+    csv_text = unzip_entry(zip_path, "csv/gi_comuni_cap.csv")
+    caps_by_istat = Hash.new { |h, k| h[k] = [] }
+    caps_by_fiscal = Hash.new { |h, k| h[k] = [] }
+
+    CSV.parse(csv_text, headers: true, col_sep: ";") do |row|
+      istat = normalize_text(row["codice_istat"]).rjust(6, "0")
+      fiscal = normalize_text(row["codice_belfiore"])
+      cap = normalize_text(row["cap"])
+      next unless cap.match?(/\A\d{5}\z/)
+
+      caps_by_istat[istat] << cap unless caps_by_istat[istat].include?(cap)
+      caps_by_fiscal[fiscal] << cap unless caps_by_fiscal[fiscal].include?(cap)
+    end
+
+    [caps_by_istat, caps_by_fiscal]
+  end
+
+  def parse_itadatasets_csv(csv_path)
+    phones_by_fiscal = {}
+    caps_by_fiscal = {}
+
+    CSV.foreach(csv_path, headers: true, encoding: "BOM|UTF-8") do |row|
+      fiscal = normalize_text(row["municipality_cadastral_code"])
+      next if fiscal.empty?
+
+      phone = normalize_text(row["phone_prefix"])
+      cap = normalize_text(row["postal_code"])
+      phones_by_fiscal[fiscal] = phone if phone.match?(/\A\d{2,6}\z/)
+      caps_by_fiscal[fiscal] = cap if cap.match?(/\A\d{5}\z/)
+    end
+
+    [phones_by_fiscal, caps_by_fiscal]
+  end
+
+  def build_rows(datasets:, existing_phones:)
+    rows = []
+    missing_caps = []
+    missing_phones = []
+
+    datasets[:istat_comuni].each do |comune|
+      caps = resolve_caps_for(comune, datasets)
+      phone = resolve_phone_for(comune, datasets[:phones_by_fiscal], existing_phones)
+
+      missing_caps << "#{comune[:istat_code]} #{comune[:name]}" if caps.empty?
+      missing_phones << "#{comune[:istat_code]} #{comune[:name]}" if phone.nil? || phone.empty?
+      next if caps.empty? || phone.nil? || phone.empty?
+
+      caps.each { |cap| rows << format_row(comune, phone, cap) }
+    end
+
+    raise "Missing CAPs for: #{missing_caps.join(", ")}" unless missing_caps.empty?
+    raise "Missing phone prefixes for: #{missing_phones.join(", ")}" unless missing_phones.empty?
+
+    rows.sort_by { |r| [r[0], r[7]] }
+  end
+
+  def resolve_caps_for(comune, datasets)
+    istat = comune[:istat_code]
+    fiscal = comune[:fiscal_code]
+    caps = datasets[:caps_by_istat][istat]
+    caps = datasets[:caps_by_fiscal][fiscal] if caps.empty?
+    caps = Array(datasets[:fallback_caps_by_fiscal][fiscal]) if caps.empty?
+    excluded = EXCLUDED_ENCLAVE_CAPS[istat] || []
+    (caps - excluded).uniq.sort
+  end
+
+  def resolve_phone_for(comune, phones_by_fiscal, existing_phones)
+    fiscal = comune[:fiscal_code]
+    phones_by_fiscal[fiscal] || existing_phones[fiscal] || FALLBACK_PHONE_PREFIXES[fiscal]
+  end
+
+  def format_row(comune, phone, cap)
+    [
+      comune[:istat_code], comune[:name],
+      comune[:province_short_name], comune[:province_full_name],
+      comune[:region_short_name], comune[:region_full_name],
+      phone, cap, comune[:fiscal_code]
+    ]
+  end
+
+  def validate_rows!(rows, expected_comuni_count:)
+    seen_pairs = {}
+    regions = {}
+    provinces = {}
+    comuni = {}
+
+    rows.each_with_index do |row, idx|
+      line_no = idx + 1
+      validate_row!(row, line_no)
+
+      pair = [row[0], row[7]]
+      raise "Line #{line_no}: duplicate (istat_code, post_code) #{pair.inspect}" if seen_pairs[pair]
+
+      seen_pairs[pair] = true
+      regions[row[4]] = row[5]
+      provinces[row[2]] = [row[3], row[4]]
+      comuni[row[0]] = true
+    end
+
+    raise "Expected #{expected_comuni_count} distinct comuni, got #{comuni.size}" unless comuni.size == expected_comuni_count
+    raise "Expected 20 regions, got #{regions.size}" unless regions.size == 20
+    raise "Expected 110 provinces, got #{provinces.size}" unless provinces.size == 110
+  end
+
+  def validate_row!(row, line_no)
+    raise "Line #{line_no}: expected 9 fields" unless row.size == 9
+    raise "Line #{line_no}: semicolon in field" if row.any? { |f| f.include?(";") }
+    raise "Line #{line_no}: blank text field" if [row[1], row[3], row[5]].any?(&:empty?)
+
+    ROW_VALIDATORS.each do |idx, pattern, label|
+      raise "Line #{line_no}: invalid #{label} #{row[idx].inspect}" unless row[idx].match?(pattern)
+    end
+  end
+
+  def write_outputs(rows:, output_path:, metadata_path:, as_of:, sources:)
+    FileUtils.mkdir_p(File.dirname(output_path))
+    content = rows.map { |r| r.join(";") }.join("\n") << "\n"
+    File.write(output_path, content, encoding: "UTF-8")
+
+    metadata = {
+      as_of: as_of,
+      counts: {
+        rows: rows.size,
+        comuni: rows.map { |r| r[0] }.uniq.size,
+        provinces: rows.map { |r| r[2] }.uniq.size,
+        regions: rows.map { |r| r[4] }.uniq.size,
+        distinct_post_codes: rows.map { |r| r[7] }.uniq.size
+      },
+      seed_file_sha256: Digest::SHA256.hexdigest(content),
+      sources: sources
+    }
+    File.write(metadata_path, "#{JSON.pretty_generate(metadata)}\n", encoding: "UTF-8")
+  end
+
+  def normalize_text(value)
+    value.to_s.encode("UTF-8").unicode_normalize(:nfc).strip
+  end
+end
+
+ItalianCapCodesDataUpdater.run(ARGV) if $PROGRAM_NAME == __FILE__
