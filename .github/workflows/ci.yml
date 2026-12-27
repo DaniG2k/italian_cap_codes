@@ -17,6 +17,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Allow matrix resolution across Rails versions
+        run: rm -f Gemfile.lock
+
       - name: Set up Ruby
         uses: ruby/setup-ruby@v1
         with:
@@ -26,7 +29,7 @@ jobs:
           RAILS_VERSION: ${{ matrix.rails }}
 
       - name: Prepare test database
-        run: bundle exec rails db:test:prepare
+        run: bundle exec bin/rails db:test:prepare
         env:
           RAILS_ENV: test
           RAILS_VERSION: ${{ matrix.rails }}
@@ -58,9 +61,9 @@ jobs:
       - name: Verify gem package contents
         run: |
           gem build italian_cap_codes.gemspec
-          files=$(gem contents --spec italian_cap_codes-*.gem 2>/dev/null || ruby -rrubygems/package -e 'puts Gem::Package.new(Dir["italian_cap_codes-*.gem"].first).spec.files')
+          files=$(ruby -rrubygems/package -e 'puts Gem::Package.new(Dir["italian_cap_codes-*.gem"].first).spec.files')
           echo "$files"
-          echo "$files" | grep -q "README.md"
-          echo "$files" | grep -q "MIT-LICENSE"
+          echo "$files" | grep -q "^README.md$"
+          echo "$files" | grep -q "^MIT-LICENSE$"
           ! echo "$files" | grep -q "^test/"
           ! echo "$files" | grep -q "secrets.yml"
