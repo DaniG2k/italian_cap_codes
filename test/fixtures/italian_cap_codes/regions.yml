@@ -1,9 +1,11 @@
-# Read about fixtures at http://api.rubyonrails.org/classes/ActiveRecord/FixtureSet.html
+lazio:
+  full_name: Lazio
+  short_name: LAZ
 
-one:
-  full_name: MyString
-  short_name: MyString
+lombardia:
+  full_name: Lombardia
+  short_name: LOM
 
-two:
-  full_name: MyString
-  short_name: MyString
+sardegna:
+  full_name: Sardegna
+  short_name: SAR

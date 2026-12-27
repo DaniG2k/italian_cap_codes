@@ -1,0 +1,66 @@
+name: CI
+
+on:
+  push:
+    branches: [master, main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        ruby: ["3.3", "3.4", "4.0", "4.1"]
+        rails: ["~> 8.0.0", "~> 8.1.0"]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Ruby
+        uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: ${{ matrix.ruby }}
+          bundler-cache: true
+        env:
+          RAILS_VERSION: ${{ matrix.rails }}
+
+      - name: Prepare test database
+        run: bundle exec rails db:test:prepare
+        env:
+          RAILS_ENV: test
+          RAILS_VERSION: ${{ matrix.rails }}
+
+      - name: Run test suite
+        run: bundle exec rake test
+        env:
+          CI: "true"
+          RAILS_ENV: test
+          RAILS_VERSION: ${{ matrix.rails }}
+
+  lint-and-audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Ruby
+        uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "4.1"
+          bundler-cache: true
+
+      - name: RuboCop
+        run: bundle exec rubocop
+
+      - name: Bundler Audit
+        run: bundle exec bundle-audit check --update
+
+      - name: Verify gem package contents
+        run: |
+          gem build italian_cap_codes.gemspec
+          files=$(gem contents --spec italian_cap_codes-*.gem 2>/dev/null || ruby -rrubygems/package -e 'puts Gem::Package.new(Dir["italian_cap_codes-*.gem"].first).spec.files')
+          echo "$files"
+          echo "$files" | grep -q "README.md"
+          echo "$files" | grep -q "MIT-LICENSE"
+          ! echo "$files" | grep -q "^test/"
+          ! echo "$files" | grep -q "secrets.yml"

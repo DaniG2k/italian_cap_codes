@@ -1,0 +1,67 @@
+plugins:
+  - rubocop-minitest
+  - rubocop-rails
+
+AllCops:
+  TargetRubyVersion: 3.3
+  NewCops: enable
+  SuggestExtensions: false
+  Exclude:
+    - "db/migrate/2015*"
+    - "test/dummy/db/schema.rb"
+    - "vendor/**/*"
+
+Style/StringLiterals:
+  EnforcedStyle: double_quotes
+
+Style/StringLiteralsInInterpolation:
+  EnforcedStyle: double_quotes
+
+Style/Documentation:
+  Enabled: false
+
+Metrics/AbcSize:
+  Max: 35
+
+Metrics/BlockLength:
+  Exclude:
+    - "italian_cap_codes.gemspec"
+    - "test/**/*"
+
+Metrics/ClassLength:
+  Max: 165
+
+Metrics/CyclomaticComplexity:
+  Max: 12
+
+Metrics/MethodLength:
+  Max: 35
+  Exclude:
+    - "db/migrate/*"
+
+Metrics/ModuleLength:
+  Exclude:
+    - "bin/update_data"
+
+Metrics/PerceivedComplexity:
+  Max: 12
+
+Layout/LineLength:
+  Max: 140
+
+Naming/VariableNumber:
+  Exclude:
+    - "test/**/*"
+
+Minitest/EmptyLineBeforeAssertionMethods:
+  Enabled: false
+
+Minitest/MultipleAssertions:
+  Enabled: false
+
+Rails:
+  Exclude:
+    - "bin/update_data"
+
+Rails/ApplicationController:
+  Enabled: false

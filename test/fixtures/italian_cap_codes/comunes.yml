@@ -1,17 +1,39 @@
-# Read about fixtures at http://api.rubyonrails.org/classes/ActiveRecord/FixtureSet.html
+roma_00118:
+  name: Roma
+  post_code: "00118"
+  fiscal_code: H501
+  istat_code: "058091"
+  phone_prefix: "06"
+  province: roma
 
-one:
-  cap: MyString
-  province_id: 1
-  fiscal_code: MyString
-  istat_code: MyString
-  name: MyString
-  phone_prefix: MyString
+roma_00185:
+  name: Roma
+  post_code: "00185"
+  fiscal_code: H501
+  istat_code: "058091"
+  phone_prefix: "06"
+  province: roma
 
-two:
-  cap: MyString
-  province_id: 1
-  fiscal_code: MyString
-  istat_code: MyString
-  name: MyString
-  phone_prefix: MyString
+milano_20121:
+  name: Milano
+  post_code: "20121"
+  fiscal_code: F205
+  istat_code: "015146"
+  phone_prefix: "02"
+  province: milano
+
+castro_bg:
+  name: Castro
+  post_code: "24063"
+  fiscal_code: C337
+  istat_code: "016065"
+  phone_prefix: "035"
+  province: bergamo
+
+cagliari_09121:
+  name: Cagliari
+  post_code: "09121"
+  fiscal_code: B354
+  istat_code: "118006"
+  phone_prefix: "070"
+  province: cagliari
