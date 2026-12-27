@@ -1,0 +1,16 @@
+{
+  "as_of": "2026-12-28",
+  "counts": {
+    "rows": 8457,
+    "comuni": 7894,
+    "provinces": 110,
+    "regions": 20,
+    "distinct_post_codes": 4670
+  },
+  "seed_file_sha256": "6ac1b67c870c8345b83042fef8c82c3ee9874f7d22cef322f5f7c6b8fcc72c3a",
+  "sources": {
+    "istat": "https://www.istat.it/storage/codici-unita-amministrative/Elenco-comuni-italiani.xlsx",
+    "postal_codes": "https://www.gardainformatica.it/gi_db_comuni/gi_db_comuni-2026-12-25-3bb2a.zip",
+    "phone_prefixes": "https://raw.githubusercontent.com/ItaDatasets/comuni/main/data/comuni_enriched.csv"
+  }
+}

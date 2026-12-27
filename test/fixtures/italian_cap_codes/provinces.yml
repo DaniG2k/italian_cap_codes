@@ -1,11 +1,19 @@
-# Read about fixtures at http://api.rubyonrails.org/classes/ActiveRecord/FixtureSet.html
+roma:
+  full_name: Roma
+  short_name: RM
+  region: lazio
 
-one:
-  full_name: MyString
-  short_name: MyString
-  region_id: 1
+milano:
+  full_name: Milano
+  short_name: MI
+  region: lombardia
 
-two:
-  full_name: MyString
-  short_name: MyString
-  region_id: 1
+bergamo:
+  full_name: Bergamo
+  short_name: BG
+  region: lombardia
+
+cagliari:
+  full_name: Cagliari
+  short_name: CA
+  region: sardegna
