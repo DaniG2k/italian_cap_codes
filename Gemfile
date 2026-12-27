@@ -1,14 +1,19 @@
-source 'https://rubygems.org'
+# frozen_string_literal: true
 
-# Declare your gem's dependencies in italian_cap_codes.gemspec.
-# Bundler will treat runtime dependencies like base dependencies, and
-# development dependencies will be added by default to the :development group.
+source "https://rubygems.org"
+
 gemspec
 
-# Declare any dependencies that are still in development here instead of in
-# your gemspec. These might include edge Rails or gems from your path or
-# Git. Remember to move these dependencies to your gemspec before releasing
-# your gem to rubygems.org.
+if ENV["RAILS_VERSION"]
+  gem "activerecord", ENV["RAILS_VERSION"]
+  gem "railties", ENV["RAILS_VERSION"]
+end
 
-# To use a debugger
-# gem 'byebug', group: [:development, :test]
+group :development, :test do
+  gem "bundler-audit", ">= 0.9"
+  gem "rake", ">= 13.0"
+  gem "rubocop", ">= 1.70", require: false
+  gem "rubocop-minitest", ">= 0.36", require: false
+  gem "rubocop-rails", ">= 2.27", require: false
+  gem "sqlite3", ">= 2.1"
+end
